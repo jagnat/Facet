@@ -1,0 +1,14 @@
+*.exe
+*.out
+*.pdb
+*.rdi
+*.rdbg
+*.vst3
+*.sublime-workspace
+*.DS_Store
+*.dSYM
+*.dylib
+*.dll
+*.lib
+*.exp
+out/
