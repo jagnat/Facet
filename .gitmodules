@@ -1,0 +1,3 @@
+[submodule "lindale"]
+	path = lindale
+	url = git@github.com:jagnat/lindale.git
