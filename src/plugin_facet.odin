@@ -18,8 +18,6 @@ _register :: proc "contextless" () {
 	sdk.register_plugin(facet_api)
 }
 
-PLUGIN_VERSION :: #config(PLUGIN_VERSION, "0.0.0")
-
 MAX_FFT_SIZE :: 8192
 RING_SIZE :: MAX_FFT_SIZE * 2
 MAX_CHANNELS :: 8
@@ -68,14 +66,19 @@ CONTROL_TEXT_COLOR : sdk.ColorU8 : {126, 126, 126, 255}
 CONTROL_BORDER_COLOR : sdk.ColorU8 : {60, 60, 60, 255}
 CONTROL_HOVER_COLOR : sdk.ColorU8 : {0x40, 0x42, 0x40, CONTROL_BG_ALPHA}
 
-PARAM_FFT_SIZE :: sdk.ParamIndex(0)
-PARAM_FFT_MODE :: sdk.ParamIndex(1)
-@(rodata) facet_param_table := [?]b.ParamDescriptor {
-	{ name = "FFT Size", short_name = "fftsz", min = 0, max = 3, default_value = 2,
+Param :: enum {
+	FFTSize,
+	FFTMode,
+}
+
+@(rodata) facet_param_table := [Param]b.ParamDescriptor {
+	.FFTSize = { id = "fft_size", name = "FFT Size", short_name = "fftsz", min = 0, max = 3, default_value = 2,
 		step_count = 3, unit = .None, flags = {.List, .Hidden}, smooth_ms = sdk.NO_SMOOTHING,
+		labels = {"1024", "2048", "4096", "8192"},
 	},
-	{ name = "FFT Mode", short_name = "fftmd", min = 0, max = 4, default_value = 0,
+	.FFTMode = { id = "fft_mode", name = "FFT Mode", short_name = "fftmd", min = 0, max = 4, default_value = 0,
 		step_count = 4, unit = .None, flags = {.List, .Hidden}, smooth_ms = sdk.NO_SMOOTHING,
+		labels = {"L+R", "L", "R", "Sum", "M/S"},
 	},
 }
 
@@ -136,15 +139,11 @@ AnalysisFrame :: struct {
 }
 
 facet_get_plugin_descriptor :: proc() -> sdk.PluginDescriptor {
-	return {
-		name = "Facet",
-		vendor = "JagI",
-		version = PLUGIN_VERSION,
-		plugin_type = .Effect,
-		params = facet_param_table[:],
-		max_channels = MAX_CHANNELS,
-
-		view = sdk.ViewConfig {
+	return sdk.PluginDescriptor {
+		.Effect,
+		sdk.param_table(&facet_param_table),
+		MAX_CHANNELS,
+		sdk.ViewConfig {
 			default_width = 640,
 			default_height = 480,
 			min_width = 320, min_height = 240,
@@ -155,9 +154,7 @@ facet_get_plugin_descriptor :: proc() -> sdk.PluginDescriptor {
 
 facet_process_audio :: proc(plug: ^sdk.PluginProcessor) {
 	actx := plug.audio_processor
-	if actx == nil do return
 	if plug.state == nil do return
-	if actx.num_channels == 0 || actx.num_samples == 0 do return
 	state := cast(^FacetProcessState)plug.state
 
 	n := actx.num_samples
@@ -219,13 +216,8 @@ facet_run_analysis :: proc(plug: ^sdk.PluginController) {
 	state := cast(^FacetControlState)plug.state
 	a := &state.analysis
 
-	if plug.processor_peer == nil || plug.processor_peer.audio_processor == nil {
-		a.num_channels = 0
-		return
-	}
-
-	process_state := cast(^FacetProcessState)plug.processor_peer.state
-	if process_state == nil { // processor exists but setup_processor hasn't run yet
+	process_state := sdk.peer_state(plug, FacetProcessState)
+	if process_state == nil || plug.processor_peer == nil || plug.processor_peer.audio_processor == nil {
 		a.num_channels = 0
 		return
 	}
@@ -398,14 +390,7 @@ facet_run_analysis :: proc(plug: ^sdk.PluginController) {
 }
 
 draw_canvas_frame :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component) {
-	sdk.draw_push_rect(ctx.plugin.draw, sdk.SimpleUIRect {
-		x = comp.calc_bounds.x, y = comp.calc_bounds.y,
-		width = comp.calc_bounds.w, height = comp.calc_bounds.h,
-		color = {0, 0, 0, 0},
-		corner_rad = 10,
-		border_color = {80, 80, 80, 255},
-		border_width = 1.2,
-	})
+	sdk.draw_rect(ctx.plugin.draw, comp.calc_bounds, {border = {80, 80, 80, 255}, border_width = 1.2}, 10)
 }
 
 spectrum_x :: #force_inline proc(bounds: sdk.RectF32, freq, log_span: f32) -> f32 {
@@ -441,20 +426,20 @@ draw_spectrum_analyzer_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component,
 			f := decade.f * f32(k)
 			if f >= FMAX do break
 			x := spectrum_x(bounds, f, log_span)
-			sdk.draw_push_pill(ctx.plugin.draw, {x, bounds.y}, {x, bounds.y + bounds.h}, 1, GRID_COLOR)
+			sdk.draw_line(ctx.plugin.draw, {x, bounds.y}, {x, bounds.y + bounds.h}, 1, {fill = GRID_COLOR})
 		}
 		x := spectrum_x(bounds, decade.f, log_span)
 		text_w := sdk.draw_measure_text(ctx.plugin.draw, decade.label, LABEL_SIZE).x
-		sdk.draw_text(ctx.plugin.draw, decade.label, x - text_w / 2, bounds.y + bounds.h + 1, color = LABEL_COLOR, size = LABEL_SIZE)
+		sdk.draw_text(ctx.plugin.draw, decade.label, {x - text_w / 2, bounds.y + bounds.h + 1}, color = LABEL_COLOR, size = LABEL_SIZE)
 	}
 
 	// dBFS gridlines and labels every 20db
 	for db := DB_TOP; db >= DB_FLOOR; db -= 20 {
 		y := spectrum_y(bounds, db)
-		if db != DB_TOP do sdk.draw_push_pill(ctx.plugin.draw, {bounds.x, y}, {bounds.x + bounds.w, y}, 1, GRID_COLOR)
+		if db != DB_TOP do sdk.draw_line(ctx.plugin.draw, {bounds.x, y}, {bounds.x + bounds.w, y}, 1, {fill = GRID_COLOR})
 		if db != DB_FLOOR {
 			s := fmt.tprintf("%d", int(db))
-			sdk.draw_text(ctx.plugin.draw, s, bounds.x + 2, y, color = LABEL_COLOR, size = LABEL_SIZE)
+			sdk.draw_text(ctx.plugin.draw, s, {bounds.x + 2, y}, color = LABEL_COLOR, size = LABEL_SIZE)
 		}
 	}
 
@@ -469,7 +454,7 @@ draw_spectrum_analyzer_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component,
 	}
 	lx := bounds.x + (bounds.w - legend_w) / 2
 	for t in 0 ..< a.fft_num_traces {
-		sdk.draw_text(ctx.plugin.draw, styles[t].label, lx, bounds.y + 1, styles[t].color, LABEL_SIZE)
+		sdk.draw_text(ctx.plugin.draw, styles[t].label, {lx, bounds.y + 1}, styles[t].color, LABEL_SIZE)
 		lx += sdk.draw_measure_text(ctx.plugin.draw, styles[t].label, LABEL_SIZE).x + LEGEND_GAP
 	}
 
@@ -521,12 +506,14 @@ draw_spectrum_analyzer_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component,
 			append(&pts, sdk.Vec2f{spectrum_x(bounds, freq, log_span), spectrum_y(bounds, a.fft_smooth_db[c][i])})
 		}
 
-		if len(pts) >= 2 do sdk.draw_polyline(ctx.plugin.draw, pts[:], thickness = 1.8, color = styles[c].color)
+		sdk.draw_set_blend_mode(ctx.plugin.draw, .Max)
+		if len(pts) >= 2 do sdk.draw_polyline(ctx.plugin.draw, pts[:], 1.8, {fill = styles[c].color})
+		sdk.draw_set_blend_mode(ctx.plugin.draw, .Normal)
 	}
 
-	// frequency and dB readout at the mouse position
+	// frequency and dB readout at the mouse position (respects floating popups above the canvas)
 	mp := ctx.mouse.pos
-	if mp.x >= bounds.x && mp.x < bounds.x + bounds.w && mp.y >= bounds.y && mp.y < bounds.y + bounds.h {
+	if sdk.ui_is_hovered(ctx, comp) && mp.x >= bounds.x && mp.x < bounds.x + bounds.w && mp.y >= bounds.y && mp.y < bounds.y + bounds.h {
 		freq := FMIN * math.pow(f32(10), log_span * (mp.x - bounds.x) / bounds.w)
 		db := DB_TOP - (mp.y - bounds.y) / bounds.h * (DB_TOP - DB_FLOOR)
 		s: string
@@ -538,7 +525,7 @@ draw_spectrum_analyzer_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component,
 		tsz := sdk.draw_measure_text(ctx.plugin.draw, s, LABEL_SIZE)
 		tx := clamp(mp.x + 14, bounds.x, bounds.x + bounds.w - tsz.x)
 		ty := clamp(mp.y - tsz.y - 6, bounds.y, bounds.y + bounds.h - tsz.y)
-		sdk.draw_text(ctx.plugin.draw, s, tx, ty, CONTROL_TEXT_COLOR, LABEL_SIZE)
+		sdk.draw_text(ctx.plugin.draw, s, {tx, ty}, CONTROL_TEXT_COLOR, LABEL_SIZE)
 	}
 }
 
@@ -571,16 +558,11 @@ draw_goniometer_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component, data: 
 	radius := min(radius_v, radius_h)
 	diag := radius * SQRT_HALF
 
-	sdk.draw_push_rect(dc, sdk.SimpleUIRect{
-		x = cx - radius, y = cy - radius,
-		width = radius * 2, height = radius * 2,
-		corner_rad = radius,
-		border_color = GRID_COLOR, border_width = 1,
-	})
-	sdk.draw_push_pill(dc, {cx, cy - radius}, {cx, cy + radius}, 1, GRID_COLOR)
-	sdk.draw_push_pill(dc, {cx - radius, cy}, {cx + radius, cy}, 1, GRID_COLOR)
-	sdk.draw_push_pill(dc, {cx - diag, cy - diag}, {cx + diag, cy + diag}, 1, GRID_COLOR)
-	sdk.draw_push_pill(dc, {cx + diag, cy - diag}, {cx - diag, cy + diag}, 1, GRID_COLOR)
+	sdk.draw_circle(dc, {cx, cy}, radius, {border = GRID_COLOR, border_width = 1})
+	sdk.draw_line(dc, {cx, cy - radius}, {cx, cy + radius}, 1, {fill = GRID_COLOR})
+	sdk.draw_line(dc, {cx - radius, cy}, {cx + radius, cy}, 1, {fill = GRID_COLOR})
+	sdk.draw_line(dc, {cx - diag, cy - diag}, {cx + diag, cy + diag}, 1, {fill = GRID_COLOR})
+	sdk.draw_line(dc, {cx + diag, cy - diag}, {cx - diag, cy + diag}, 1, {fill = GRID_COLOR})
 
 	scale := radius * a.gonio_gain
 
@@ -594,16 +576,16 @@ draw_goniometer_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component, data: 
 			y := cy - (l + r) * SQRT_HALF * scale
 			alpha := trail_alpha(f32(k) * inv_n)
 			col := sdk.ColorU8{150, 100, 150, u8(alpha * 255)}
-			sdk.draw_push_pill(dc, {x, y}, {x, y}, 2, col)
+			sdk.draw_line(dc, {x, y}, {x, y}, 2, {fill = col})
 		}
 	}
 
-	sdk.draw_text(dc, "+M", cx - m_plus.x / 2, cy - radius - m_plus.y - LABEL_PAD, LABEL_COLOR, LABEL_SIZE)
-	sdk.draw_text(dc, "-M", cx - m_minus.x / 2, cy + radius + LABEL_PAD, LABEL_COLOR, LABEL_SIZE)
-	sdk.draw_text(dc, "+S", cx + radius + LABEL_PAD, cy - s_plus.y / 2, LABEL_COLOR, LABEL_SIZE)
-	sdk.draw_text(dc, "-S", cx - radius - s_minus.x - LABEL_PAD, cy - s_minus.y / 2, LABEL_COLOR, LABEL_SIZE)
-	sdk.draw_text(dc, "L", cx - diag - l_size.x - LABEL_PAD, cy - diag - l_size.y - LABEL_PAD, LABEL_COLOR, LABEL_SIZE)
-	sdk.draw_text(dc, "R", cx + diag + LABEL_PAD, cy - diag - r_size.y - LABEL_PAD, LABEL_COLOR, LABEL_SIZE)
+	sdk.draw_text(dc, "+M", {cx - m_plus.x / 2, cy - radius - m_plus.y - LABEL_PAD}, LABEL_COLOR, LABEL_SIZE)
+	sdk.draw_text(dc, "-M", {cx - m_minus.x / 2, cy + radius + LABEL_PAD}, LABEL_COLOR, LABEL_SIZE)
+	sdk.draw_text(dc, "+S", {cx + radius + LABEL_PAD, cy - s_plus.y / 2}, LABEL_COLOR, LABEL_SIZE)
+	sdk.draw_text(dc, "-S", {cx - radius - s_minus.x - LABEL_PAD, cy - s_minus.y / 2}, LABEL_COLOR, LABEL_SIZE)
+	sdk.draw_text(dc, "L", {cx - diag - l_size.x - LABEL_PAD, cy - diag - l_size.y - LABEL_PAD}, LABEL_COLOR, LABEL_SIZE)
+	sdk.draw_text(dc, "R", {cx + diag + LABEL_PAD, cy - diag - r_size.y - LABEL_PAD}, LABEL_COLOR, LABEL_SIZE)
 }
 
 draw_hilbert_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component, data: rawptr) {
@@ -633,7 +615,7 @@ draw_hilbert_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component, data: raw
 		y0 := cy - imag(p0) * scale
 		x1 := cx + real(p1) * scale
 		y1 := cy - imag(p1) * scale
-		sdk.draw_push_pill(ctx.plugin.draw, {x0, y0}, {x1, y1}, thickness, col)
+		sdk.draw_line(ctx.plugin.draw, {x0, y0}, {x1, y1}, thickness, {fill = col})
 	}
 }
 
@@ -665,8 +647,8 @@ draw_meter_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component, data: rawpt
 		y := bounds.y + bounds.h * (1 - (db - MIN_DB) / (MAX_DB - MIN_DB))
 		s := fmt.tprintf("%d", int(db))
 		tsz := sdk.draw_measure_text(ctx.plugin.draw, s, METER_LABEL_SIZE)
-		sdk.draw_text(ctx.plugin.draw, s, bounds.x - tsz.x - 4, y - tsz.y / 2, color = LABEL_COLOR, size = METER_LABEL_SIZE)
-		sdk.draw_push_pill(ctx.plugin.draw, {bounds.x, y}, {bounds.x + bounds.w, y}, 1, GRID_COLOR)
+		sdk.draw_text(ctx.plugin.draw, s, {bounds.x - tsz.x - 4, y - tsz.y / 2}, color = LABEL_COLOR, size = METER_LABEL_SIZE)
+		sdk.draw_line(ctx.plugin.draw, {bounds.x, y}, {bounds.x + bounds.w, y}, 1, {fill = GRID_COLOR})
 	}
 
 	// Peak first, RMS on top
@@ -682,10 +664,7 @@ draw_meter_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component, data: rawpt
 				h := pix_per_db * (top_db - prev_db)
 				y := bounds.y + bounds.h - pix_per_db * (top_db - MIN_DB)
 				color := is_peak ? seg.peak_color : seg.rms_color
-				sdk.draw_push_rect(ctx.plugin.draw, {
-					x = x, y = y, width = meter_w, height = h,
-					color = color, corner_rad = 2,
-				})
+				sdk.draw_rect(ctx.plugin.draw, {x, y, meter_w, h}, {fill = color}, 2)
 				prev_db = seg.top_db
 			}
 		}
@@ -704,10 +683,7 @@ draw_meter_canvas :: proc(ctx: ^sdk.UIContext, comp: ^sdk.Component, data: rawpt
 		}
 		x := bounds.x + f32(c) * (meter_w + METER_SPACING_PX)
 		y := bounds.y + bounds.h - pix_per_db * (dbs - MIN_DB)
-		sdk.draw_push_rect(ctx.plugin.draw, sdk.SimpleUIRect {
-			x = x, y = y - PEAK_TICK_H / 2, width = meter_w, height = PEAK_TICK_H,
-			color = col, corner_rad = 1,
-		})
+		sdk.draw_rect(ctx.plugin.draw, {x, y - PEAK_TICK_H / 2, meter_w, PEAK_TICK_H}, {fill = col}, 1)
 	}
 }
 
@@ -716,58 +692,38 @@ facet_draw :: proc(plug: ^sdk.PluginController) {
 	state := cast(^FacetControlState)plug.state
 	a := &state.analysis
 
-	sdk.draw_set_clear_color(plug.draw, sdk.color_f32_from_color_u8(plug.ui.theme.bg_color))
-	sdk.draw_clear(plug.draw)
-
 	if sdk.ui_frame_scoped(plug.ui) {
-		if sdk.ui_panel(plug.ui, dir = .Vertical, sizing_horiz = {type = .Grow}, sizing_vert = {type = .Grow}, child_gaps = 10, padding = 10, skip_draw = true) {
-			if sdk.ui_panel(plug.ui, dir = .Horizontal, sizing_horiz = {type = .Grow}, sizing_vert = {type = .Grow, weight = 1.1}, padding = 0, child_gaps = 10, skip_draw = true) {
-				sdk.ui_canvas(plug.ui, draw_goniometer_canvas, a, sizing_horiz = {type = .Grow, weight = 1})
-				sdk.ui_canvas(plug.ui, draw_hilbert_canvas, a, sizing_horiz = {type = .Grow, weight = 2})
-				sdk.ui_canvas(plug.ui, draw_meter_canvas, a, sizing_horiz = {type = .Fixed, value = 60})
+		if sdk.ui_panel(plug.ui, {dir = .Vertical, w = sdk.ui_grow(), h = sdk.ui_grow(), padding = sdk.ui_pad(10), gap = 10}) {
+			if sdk.ui_panel(plug.ui, {w = sdk.ui_grow(), h = sdk.ui_grow(1.1), gap = 10}) {
+				sdk.ui_canvas(plug.ui, draw_goniometer_canvas, a)
+				sdk.ui_next_w(plug.ui, sdk.ui_grow(2))
+				sdk.ui_canvas(plug.ui, draw_hilbert_canvas, a)
+				sdk.ui_next_w(plug.ui, sdk.ui_fixed(60))
+				sdk.ui_canvas(plug.ui, draw_meter_canvas, a)
 			}
-			if sdk.ui_panel(plug.ui, sizing_horiz = {type = .Grow}, sizing_vert = {type = .Grow, weight = 0.9}, padding = 0, skip_draw = true) {
+			if sdk.ui_panel(plug.ui, {w = sdk.ui_grow(), h = sdk.ui_grow(0.9), gap = 10}) {
 				sdk.ui_canvas(plug.ui, draw_spectrum_analyzer_canvas, a)
-				if sdk.ui_panel(plug.ui, floating = true, align_x = .Right, align_y = .Top,
-					float_offset = {-SPECTRUM_CONTROLS_INSET, SPECTRUM_CONTROLS_INSET},
-					padding = 0, child_gaps = 6, skip_draw = true) {
-					sdk.ui_label(plug.ui, "FFT Size:", align_y = .Center)
-					sdk.ui_drop_down_param(plug.ui, PARAM_FFT_SIZE, enum_to_string = fft_size_label)
-					sdk.ui_label(plug.ui, "Mode:", align_y = .Center)
-					sdk.ui_drop_down_param(plug.ui, PARAM_FFT_MODE, enum_to_string = fft_mode_label)
+				sdk.ui_next_float(plug.ui, {align_x = .Right, offset = {-SPECTRUM_CONTROLS_INSET, SPECTRUM_CONTROLS_INSET}})
+				if sdk.ui_panel(plug.ui, {gap = 6, align_y = .Center}) {
+					sdk.ui_label(plug.ui, "FFT Size:")
+					sdk.ui_drop_down_param(plug.ui, Param.FFTSize)
+					sdk.ui_label(plug.ui, "Mode:")
+					sdk.ui_drop_down_param(plug.ui, Param.FFTMode)
 				}
 			}
 		}
 	}
-
-	sdk.draw_submit(plug.draw)
 }
 
 get_fft_size :: proc(params: ^b.ParamValues) -> u32 {
-	fft_exp: u32 = u32(params.values[PARAM_FFT_SIZE])
+	fft_exp: u32 = u32(params.values[Param.FFTSize])
 	return 1 << (fft_exp + 10) // 2^(10 + fft_exp)
-}
-
-@(rodata) FFT_SIZE_LABELS := [?]string{"1024", "2048", "4096", "8192"}
-
-fft_size_label :: proc(val: f64) -> string {
-	i := int(val + 0.5)
-	if i < 0 || i >= len(FFT_SIZE_LABELS) do return ""
-	return FFT_SIZE_LABELS[i]
 }
 
 FFTMode :: enum { Overlay, Left, Right, Sum, MidSide }
 
-@(rodata) FFT_MODE_LABELS := [?]string{"L+R", "L", "R", "Sum", "M/S"}
-
-fft_mode_label :: proc(val: f64) -> string {
-	i := int(val + 0.5)
-	if i < 0 || i >= len(FFT_MODE_LABELS) do return ""
-	return FFT_MODE_LABELS[i]
-}
-
 get_fft_mode :: proc(params: ^b.ParamValues) -> FFTMode {
-	return FFTMode(int(params.values[PARAM_FFT_MODE] + 0.5))
+	return FFTMode(int(params.values[Param.FFTMode] + 0.5))
 }
 
 TraceStyle :: struct {
@@ -814,7 +770,7 @@ init_fft :: proc(plug: ^sdk.PluginController, state: ^FacetControlState) {
 	}
 }
 
-facet_view_attached :: proc(plug: ^sdk.PluginController) {
+facet_setup_controller :: proc(plug: ^sdk.PluginController) -> rawptr {
 	theme := sdk.THEME_JQ
 	theme.font_size = LABEL_SIZE
 	theme.menu_item_height = LABEL_SIZE + 8
@@ -824,12 +780,10 @@ facet_view_attached :: proc(plug: ^sdk.PluginController) {
 	theme.popup_bg_color.a = CONTROL_BG_ALPHA
 	theme.menu_item_hover_color = CONTROL_HOVER_COLOR
 	theme.text_color = CONTROL_TEXT_COLOR
-	theme.border_color = GRID_COLOR 
-	theme.popup_border_color = GRID_COLOR 
+	theme.border_color = GRID_COLOR
+	theme.popup_border_color = GRID_COLOR
 	sdk.ui_set_theme(plug.ui, theme)
-}
 
-facet_setup_controller :: proc(plug: ^sdk.PluginController) -> rawptr {
 	state := new(FacetControlState, allocator = plug.host.session_allocator)
 	init_fft(plug, state)
 	state.analysis.agc_gain = 1
@@ -853,7 +807,6 @@ facet_api :: sdk.PluginApi {
 	get_plugin_descriptor = facet_get_plugin_descriptor,
 	process_audio = facet_process_audio,
 	draw = facet_draw,
-	view_attached = facet_view_attached,
 	setup_controller = facet_setup_controller,
 	setup_processor = facet_setup_processor,
 }
